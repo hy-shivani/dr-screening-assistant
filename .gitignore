@@ -8,7 +8,7 @@ ml-service/data/
 ml-service/model/*.pth
 ml-service/results/*
 !ml-service/results/.gitkeep
-
+ml-service/unet/results/
 
 # APTOS dataset
 train_images/
