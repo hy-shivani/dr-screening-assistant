@@ -24,7 +24,7 @@ from unet.inference import (
 
 app = FastAPI(
     title="DR Screening ML Service",
-    version="1.1.0"
+    version="1.2.0"
 )
 
 app.add_middleware(
@@ -37,7 +37,7 @@ app.add_middleware(
 
 
 # --------------------------------------------------
-# CLASSIFIER CONFIGURATION
+# MODEL CONFIGURATION
 # --------------------------------------------------
 
 LABELS = [
@@ -55,6 +55,10 @@ MODEL_PATH = Path(
     )
 )
 
+RESNET50_PATH = (
+    Path(__file__).parent / "model" / "best_resnet50_aptos.pth"
+)
+
 DEVICE = torch.device(
     "cuda" if torch.cuda.is_available() else "cpu"
 )
@@ -62,16 +66,12 @@ DEVICE = torch.device(
 model = None
 target_layer = None
 
-
-# --------------------------------------------------
-# U-NET CONFIGURATION
-# --------------------------------------------------
-
+resnet50_model = None
 unet_model = None
 
 
 # --------------------------------------------------
-# LOAD DENSENET121 CLASSIFIER
+# LOAD DENSENET121
 # --------------------------------------------------
 
 def load_classifier():
@@ -84,8 +84,6 @@ def load_classifier():
         target_layer = None
 
         print("DenseNet121 checkpoint not found.")
-        print("Classifier running in demo mode.")
-
         return
 
     from torchvision import models
@@ -118,7 +116,56 @@ def load_classifier():
 
 
 # --------------------------------------------------
-# LOAD U-NET SEGMENTATION MODEL
+# LOAD RESNET50
+# --------------------------------------------------
+
+def load_resnet50():
+
+    global resnet50_model
+
+    if not RESNET50_PATH.exists():
+
+        resnet50_model = None
+        print("ResNet50 checkpoint not found.")
+        return
+
+    import numpy as np
+    from torchvision import models
+
+    torch.serialization.add_safe_globals([
+        np._core.multiarray.scalar,
+        np.dtype,
+        np.dtypes.Float64DType
+    ])
+
+    checkpoint = torch.load(
+        RESNET50_PATH,
+        map_location=DEVICE,
+        weights_only=True
+    )
+
+    network = models.resnet50(weights=None)
+
+    network.fc = torch.nn.Linear(
+        network.fc.in_features,
+        len(LABELS)
+    )
+
+    network.load_state_dict(
+        checkpoint["model_state_dict"]
+    )
+
+    network.to(DEVICE).eval()
+
+    resnet50_model = network
+
+    print("ResNet50 loaded successfully!")
+    print("ResNet50 epoch:", checkpoint.get("epoch"))
+    print("ResNet50 best QWK:", checkpoint.get("best_qwk"))
+
+
+# --------------------------------------------------
+# LOAD U-NET
 # --------------------------------------------------
 
 def load_segmentation_model():
@@ -150,6 +197,15 @@ def load_segmentation_model():
 def startup():
 
     load_classifier()
+
+    try:
+        load_resnet50()
+    except Exception as exc:
+        print(
+            "ResNet50 loading failed:",
+            type(exc).__name__,
+            str(exc)
+        )
 
     load_segmentation_model()
 
@@ -205,21 +261,23 @@ def health():
     return {
         "status": "ok",
         "service": "ml-service",
-        "mode": "model" if model is not None else "demo",
         "device": str(DEVICE),
-        "checkpointFound": MODEL_PATH.exists(),
+
         "classifierLoaded": model is not None,
+        "checkpointFound": MODEL_PATH.exists(),
+
+        "resnet50Loaded": resnet50_model is not None,
+        "resnet50CheckpointFound": RESNET50_PATH.exists(),
+
         "segmentationModelLoaded": unet_model is not None
     }
 
 
 # --------------------------------------------------
-# DENSENET121 CLASSIFICATION + GRAD-CAM
-# EXISTING ENDPOINT - PRESERVED
+# COMMON IMAGE VALIDATION
 # --------------------------------------------------
 
-@app.post("/predict")
-async def predict(image: UploadFile = File(...)):
+async def read_uploaded_image(image: UploadFile):
 
     if image.content_type not in {
         "image/jpeg",
@@ -248,12 +306,25 @@ async def predict(image: UploadFile = File(...)):
 
         quality = assess_quality(original)
 
+        return original, quality
+
     except ValueError as exc:
 
         raise HTTPException(
             status_code=400,
             detail=str(exc)
         ) from exc
+
+
+# --------------------------------------------------
+# DENSENET121 PREDICTION + GRAD-CAM
+# EXISTING ENDPOINT PRESERVED
+# --------------------------------------------------
+
+@app.post("/predict")
+async def predict(image: UploadFile = File(...)):
+
+    original, quality = await read_uploaded_image(image)
 
     if model is None:
 
@@ -285,9 +356,7 @@ async def predict(image: UploadFile = File(...)):
                 dim=1
             )[0]
 
-            predicted = int(
-                torch.argmax(probs).item()
-            )
+            predicted = int(torch.argmax(probs).item())
 
         overlay = make_gradcam(
             model,
@@ -301,22 +370,19 @@ async def predict(image: UploadFile = File(...)):
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                f"Inference failed: "
-                f"{type(exc).__name__}: {exc}"
-            )
+            detail=f"DenseNet inference failed: {type(exc).__name__}: {exc}"
         ) from exc
 
     return {
         "mode": "model",
+        "model": "DenseNet121",
         "predictedClass": predicted,
         "predictedLabel": LABELS[predicted],
         "probabilities": [
             {
                 "label": label,
                 "probability": round(
-                    float(probs[i].item()),
-                    6
+                    float(probs[i].item()), 6
                 )
             }
             for i, label in enumerate(LABELS)
@@ -332,33 +398,89 @@ async def predict(image: UploadFile = File(...)):
 
 
 # --------------------------------------------------
-# U-NET LESION SEGMENTATION ENDPOINT
-# NEW ENDPOINT
+# RESNET50 PREDICTION
+# SEPARATE ENDPOINT
+# --------------------------------------------------
+
+
+@app.post("/predict-resnet50")
+async def predict_resnet50(image: UploadFile = File(...)):
+
+    original, quality = await read_uploaded_image(image)
+
+    if resnet50_model is None:
+        raise HTTPException(
+            status_code=503,
+            detail="ResNet50 model is unavailable."
+        )
+
+    tensor = torch.from_numpy(
+        to_model_array(original)
+    ).permute(2, 0, 1).unsqueeze(0).to(DEVICE)
+
+    try:
+        # Step 1: Classification
+        with torch.no_grad():
+            logits = resnet50_model(tensor)
+            probs = torch.softmax(logits, dim=1)[0]
+            predicted = int(torch.argmax(probs).item())
+
+        # Step 2: Generate ResNet50 Grad-CAM
+        target_layer = resnet50_model.layer4[-1]
+
+        with torch.enable_grad():
+            overlay = make_gradcam(
+                resnet50_model,
+                tensor,
+                original,
+                target_layer,
+                predicted
+            )
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"ResNet50 inference failed: {type(exc).__name__}: {exc}"
+        ) from exc
+
+    # Step 3: Return classification + heatmap
+    return {
+        "mode": "model",
+        "model": "ResNet50",
+        "predictedClass": predicted,
+        "predictedLabel": LABELS[predicted],
+
+        "probabilities": [
+            {
+                "label": label,
+                "probability": round(
+                    float(probs[i].item()), 6
+                )
+            }
+            for i, label in enumerate(LABELS)
+        ],
+
+        "imageQuality": quality,
+
+        "heatmapDataUrl": to_data_url(overlay),
+        "heatmapAvailable": True,
+
+        "disclaimer": (
+            "Research screening prototype only; not a diagnosis. "
+            "Consult a qualified eye-care professional."
+        )
+    }
+
+
+# --------------------------------------------------
+# U-NET LESION SEGMENTATION
+# EXISTING ENDPOINT PRESERVED
 # --------------------------------------------------
 
 @app.post("/segment")
 async def segment(image: UploadFile = File(...)):
 
-    if image.content_type not in {
-        "image/jpeg",
-        "image/png",
-        "image/webp",
-        "image/bmp"
-    }:
-
-        raise HTTPException(
-            status_code=415,
-            detail="Upload JPG, PNG, WEBP or BMP."
-        )
-
-    raw = await image.read()
-
-    if len(raw) > 10 * 1024 * 1024:
-
-        raise HTTPException(
-            status_code=413,
-            detail="Maximum image size is 10 MB."
-        )
+    original, quality = await read_uploaded_image(image)
 
     if unet_model is None:
 
@@ -368,8 +490,6 @@ async def segment(image: UploadFile = File(...)):
         )
 
     try:
-
-        original = load_image(raw)
 
         result = predict_lesions(
             unet_model,
@@ -384,6 +504,7 @@ async def segment(image: UploadFile = File(...)):
                 "width": result["image_size"][0],
                 "height": result["image_size"][1]
             },
+            "imageQuality": quality,
             "segmentation": {
                 "microaneurysms": mask_to_data_url(
                     masks["Microaneurysms"]

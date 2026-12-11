@@ -1,22 +1,34 @@
 services:
   ml-service:
     build: ./ml-service
-    ports: ["8000:8000"]
+    ports:
+      - "8000:8000"
     volumes:
       - ./ml-service/model:/app/model
       - ./ml-service/results:/app/results
+      - ./ml-service/unet/checkpoints:/app/unet/checkpoints:ro
     environment:
       MODEL_PATH: /app/model/best_model.pth
+
   backend:
     build: ./backend
-    ports: ["4000:4000"]
+    ports:
+      - "4000:4000"
+    volumes:
+      - ./backend/data:/app/data
     environment:
       ML_SERVICE_URL: http://ml-service:8000
       PORT: 4000
-    depends_on: [ml-service]
+      AUTH_SECRET: "drsa-local-secret-9f7a2c81b4e6d3a5f0c9"
+    depends_on:
+      - ml-service
+
   frontend:
     build: ./frontend
-    ports: ["5173:5173"]
+    ports:
+      - "3001:3000"
     environment:
-      VITE_API_URL: http://localhost:4000
-    depends_on: [backend]
+      BACKEND_INTERNAL_URL: http://backend:4000
+    depends_on:
+      - backend
+      - ml-service

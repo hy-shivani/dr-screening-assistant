@@ -1,20 +1,20 @@
 node_modules/
-.venv/
-__pycache__/
-*.py[cod]
-.env
-dist/
-ml-service/data/
-ml-service/model/*.pth
-ml-service/results/*
-!ml-service/results/.gitkeep
-ml-service/unet/results/
 
-# APTOS dataset
-train_images/
-train.csv
-datasets/
+# Include the two required trained models
+!ml-service/model/best_model.pth
+!ml-service/model/best_resnet50_aptos.pth
 
-# Model checkpoints
-*.pth
-*.pt
+# Ignore accidental checkpoint storage directory
+ml-service/model/best_resnet50_aptos/
+
+# Local user data
+backend/data/
+
+# Old frontend backup
+frontend-vite-backup/
+
+# Environment files
+.env.*
+**/.env
+!.env.example
+**/__pycache__/

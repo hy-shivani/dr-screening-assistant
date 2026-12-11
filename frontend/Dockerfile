@@ -1,7 +1,17 @@
+
 FROM node:20-alpine
+
 WORKDIR /app
-COPY package*.json ./
-RUN npm install
+
+RUN corepack enable
+
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --no-frozen-lockfile
+
 COPY . .
-EXPOSE 5173
-CMD ["npm", "run", "dev"]
+
+RUN pnpm build
+
+EXPOSE 3000
+
+CMD ["pnpm", "start"]
