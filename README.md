@@ -47,3 +47,10 @@ The model checkpoint is saved to `model/best_model.pth`. Restart the ML service 
 
 ## Limitations
 No dataset or weights are included. Quality checks are simple heuristics, not validated gradability assessment. Grad-CAM is an attribution visualization, not proof of a lesion. U-Net lesion segmentation, clinical validation, authentication, database and deployment are future work.
+
+
+
+
+
+
+   <!-- ////jenkins  -->
