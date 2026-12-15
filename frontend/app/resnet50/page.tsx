@@ -1,5 +1,10 @@
-import RetinaScreeningApp from '@/components/retina-screening-app'
+import { DashboardShell } from '@/components/dashboard/dashboard-shell'
+import { NewScreeningWorkspace } from '@/components/dashboard/new-screening-workspace'
 
 export default function ResNet50Page() {
-    return <RetinaScreeningApp screeningModel="resnet50" />
+  return (
+    <DashboardShell>
+      <NewScreeningWorkspace initialModel="resnet50" />
+    </DashboardShell>
+  )
 }
